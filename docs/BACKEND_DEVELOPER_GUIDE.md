@@ -3,36 +3,40 @@
 This guide explains how to work on the Python backend in this repository.
 It is intended for day-to-day development: understanding structure, adding endpoints, running migrations, and debugging locally.
 
-## 1) Project architecture
+## 1) Project architecture (CA-lite)
 
-The backend follows a layered structure in `app/`:
+The backend uses a **CA-lite** layout: HTTP at the edge, **application** use cases in the middle, **repositories** for SQLAlchemy access, and existing **services** for shared domain helpers (pricing, tokens, ticket entry/exit, spot allocation helpers, dashboard aggregates).
 
 - `app/main.py`
   - FastAPI app creation, middleware, OpenAPI setup, router registration.
   - Mounts static uploads under `/uploads`.
 
 - `app/routers/`
-  - HTTP layer only.
-  - Defines endpoints, query/path/body parameters, response models.
-  - Handles HTTP-focused concerns (status codes, request validation, error mapping).
-  - Should stay thin: delegate business rules to `app/services/`.
+  - HTTP layer only: routes, `Depends`, query/path/body parameters, `response_model`.
+  - Maps application or legacy service exceptions to `api_error(...)`.
+  - Stays thin: no raw `db.query(...)` for resource CRUD; call `app.application`.
+
+- `app/application/`
+  - Use cases per area (`payments`, `garages`, `spots`, `vehicles`, `vehicle_types`, `tickets_read`, `dashboard`).
+  - Orchestrates repositories and `app/services` helpers; owns transaction boundaries (`commit` / `rollback`) for those flows.
+  - Raises small, explicit exceptions that routers translate to stable API error codes.
+
+- `app/repositories/`
+  - SQLAlchemy-only data access (queries, loads, `add`/`delete` on the session).
+  - No FastAPI imports; no `api_error`. Does not replace `app/models.py` (models stay the persistence mapping).
 
 - `app/services/`
-  - Business/domain logic.
-  - Orchestrates model reads/writes and complex workflows (ticket entry/exit, pricing, payment status, spot allocation).
-  - Raises domain exceptions that routers convert into API errors.
+  - Shared domain logic and workflows reused by application layer (for example: `tickets.create_ticket_entry`, `pricing.get_ticket_fee`, `dashboard_analytics`, `spots.allocate_free_spot`).
+  - Existing ticket entry/exit/update flows remain here; list/dashboard/delete ticket reads are in `app/application/tickets_read.py`.
 
 - `app/schemas.py`
-  - Pydantic request/response models.
-  - Validation and serialization rules.
-  - Shared types (for example: `TicketState`, `PaymentStatus`, paginated responses).
+  - Pydantic request/response models and shared API types.
 
 - `app/models.py`
-  - SQLAlchemy ORM models mapped to database tables.
-  - Database structure and relationships used by the app.
+  - SQLAlchemy ORM models.
 
 - `app/db.py`
-  - Engine/session setup and `get_db()` dependency used by routers/services.
+  - Engine/session and `get_db()`.
 
 - `app/errors.py` and `app/error_handlers.py`
   - Standardized API error payloads and global exception handling.
@@ -41,10 +45,11 @@ The backend follows a layered structure in `app/`:
   - Environment-based configuration loaded at startup.
 
 Rule of thumb:
-- Router = HTTP contract
-- Service = domain behavior
-- Schema = API data shape
-- Model = persistence shape
+- Router = HTTP contract and error mapping
+- Application = use case orchestration and transaction for that request slice
+- Repository = persistence queries only
+- Service = reusable domain logic (especially when shared across use cases)
+- Schema = API data shape; model = DB row shape
 
 ## 2) Coding conventions
 
@@ -57,12 +62,12 @@ Rule of thumb:
 
 ### Error handling
 
-- In services:
-  - Raise domain-specific exceptions for expected business failures.
+- In `app/application` and `app/services`:
+  - Raise small, domain-specific exceptions for expected business failures.
   - Avoid returning mixed success/error tuples.
 
 - In routers:
-  - Catch known domain exceptions and map to consistent API errors via `api_error(...)`.
+  - Catch known application/service exceptions and map to consistent API errors via `api_error(...)`.
   - Use stable error codes (`TICKET_NOT_FOUND`, `SPOT_OCCUPIED`, etc.).
   - Keep unexpected exceptions for global handlers unless there is a good reason to intercept.
 
@@ -74,14 +79,14 @@ Rule of thumb:
 
 - One request should generally use one DB session from `get_db()`.
 - For write operations:
-  - Perform work in services/routers.
+  - Perform work in `app/application` (or legacy `app/services` flows such as ticket entry).
   - `commit()` once after a successful unit of work.
-  - On `IntegrityError` or expected DB conflict: `rollback()` and return a clear API error.
+  - On `IntegrityError` or expected DB conflict: `rollback()` and return a clear API error (often by raising an application-layer exception caught in the router).
 - Avoid partial commits in the middle of a multi-step workflow unless intentionally required.
 
 ### General style
 
-- Keep routers thin and readable.
+- Keep routers thin and readable (delegate to `app.application` for CRUD-style endpoints).
 - Keep business logic out of schemas.
 - Add short comments only when logic is non-obvious.
 - Use UTC-aware datetimes consistently.
@@ -94,30 +99,36 @@ Use this checklist when implementing new API functionality.
    - Add request model(s) and response model(s).
    - Add validation constraints (`Field`, `Literal`, length/range bounds) as needed.
 
-2. Add or update domain logic in `app/services/`
-   - Implement business rules in a focused service function.
-   - Use/extend domain exceptions for expected failure states.
+2. Add or update persistence in `app/repositories/` when you need new queries or loads
+   - Keep methods free of FastAPI and `api_error`.
+   - Repositories do not own `commit()`; the application use case commits after a unit of work.
 
-3. Add endpoint in the appropriate router (`app/routers/*.py`)
+3. Add or update use case logic in `app/application/`
+   - Orchestrate repositories and existing `app/services` helpers.
+   - Raise typed exceptions for expected failures.
+
+4. If logic is shared across several use cases (pricing, tokens, ticket token retry), prefer extending `app/services/` instead of duplicating in application modules.
+
+5. Add endpoint in the appropriate router (`app/routers/*.py`)
    - Add route decorator, params, and `response_model`.
-   - Call the service function.
-   - Map service exceptions to API errors.
+   - Call the application function (or existing service for ticket entry/exit/update).
+   - Map application/service exceptions to API errors.
    - Keep endpoint body short and HTTP-oriented.
 
-4. Register router if it is new
+6. Register router if it is new
    - Include it in `app/main.py` with `app.include_router(...)`.
 
-5. Verify OpenAPI docs
+7. Verify OpenAPI docs
    - Start server and inspect `/docs`.
    - Confirm request/response schema shape and examples are clear.
 
-6. Add tests in `tests/`
+8. Add tests in `tests/`
    - Happy path test.
    - Validation failure test(s).
    - Domain/conflict/error test(s).
    - List/filter/pagination checks if applicable.
 
-7. Update documentation
+9. Update documentation
    - Update `README.md` or feature-specific docs in `docs/` if behavior is user-visible.
    - Update `POSTMAN.md` when endpoint impacts API usage examples.
 
