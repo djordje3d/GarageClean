@@ -17,7 +17,7 @@ The backend uses a **CA-lite** layout: HTTP at the edge, **application** use cas
   - Stays thin: no raw `db.query(...)` for resource CRUD; call `app.application`.
 
 - `app/application/`
-  - Use cases per area (`payments`, `garages`, `spots`, `vehicles`, `vehicle_types`, `tickets_read`, `dashboard`, `auth`).
+  - Use cases per area (`payments`, `garages`, `spots`, `vehicles`, `vehicle_types`, `tickets_read`, `dashboard`, `auth`, `upload`).
   - Orchestrates repositories and `app/services` helpers; owns transaction boundaries (`commit` / `rollback`) for those flows.
   - Raises small, explicit exceptions that routers translate to stable API error codes.
 
