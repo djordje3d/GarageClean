@@ -90,9 +90,9 @@ def test_protected_endpoint_accepts_lowercase_header(
 
 @pytest.fixture
 def login_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set env-based login credentials used by the auth router."""
-    monkeypatch.setattr("app.routers.auth.AUTH_USERNAME", "testuser")
-    monkeypatch.setattr("app.routers.auth.AUTH_PASSWORD", "testpass")
+    """Set env-based login credentials used by auth application (from app.config)."""
+    monkeypatch.setattr("app.config.AUTH_USERNAME", "testuser")
+    monkeypatch.setattr("app.config.AUTH_PASSWORD", "testpass")
 
 
 def test_login_returns_200_and_token_when_credentials_match(
@@ -139,7 +139,7 @@ def test_login_returns_503_when_not_configured(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """POST /auth/login when AUTH_USERNAME is not set returns 503."""
-    monkeypatch.setattr("app.routers.auth.AUTH_USERNAME", None)
+    monkeypatch.setattr("app.config.AUTH_USERNAME", None)
     response = client.post(
         "/auth/login",
         json={"username": "u", "password": "p"},
